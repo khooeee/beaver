@@ -1,0 +1,197 @@
+#!/usr/bin/env bash
+# Check out a pull request or branch in a project's main worktree and rebase
+# it onto the latest origin default branch, in one step.
+#
+# Usage: gh-checkout <project>#<number>|<pull-request-url>|<project>:<branch>
+#
+# First removes Beaver's clean worktree for the branch, because a branch can
+# only be checked out in one worktree. Uncommitted work in the main worktree
+# is stashed and restored afterward. Checking out the default branch
+# fast-forwards it instead of rebasing. Never pushes.
+# Use an open PR from the project's origin, or a local or origin branch.
+# Anything that needs judgment is reported with "LEFT:" and exits 1.
+
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/gh-common.sh"
+DIR="" BRANCH="" STASH=""
+
+# Sets DIR and BRANCH from the argument. Returns 1 if it cannot.
+resolve_target() {
+  local arg=$1 num info state cross url
+  if [[ $arg != https://* && $arg == *:* ]]; then
+    DIR=$(project_dir "${arg%%:*}") && [[ -n $DIR ]] || return 1
+    BRANCH=${arg#*:}
+    [[ -n $BRANCH ]] || return 1
+    return 0
+  fi
+  IFS=$'\t' read -r DIR num <<<"$(resolve_pr "$arg")"
+  [[ -n $num ]] || return 1
+  if ! info=$(cd "$DIR" && gh pr view "$num" --json state,headRefName,isCrossRepository,url \
+      -q '[.state,.headRefName,.isCrossRepository,.url]|@tsv' 2>"$TMP"); then
+    left "could not read pull request $num in $DIR: $(last_err)"; exit 1
+  fi
+  IFS=$'\t' read -r state BRANCH cross url <<<"$info"
+  [[ $state == OPEN ]] || { left "$url is $state; nothing checked out"; exit 1; }
+  [[ $cross == false ]] || { left "$url comes from a fork; check it out manually"; exit 1; }
+}
+
+stash_changes() {
+  local changes tag
+  changes=$(git -C "$DIR" status --porcelain --untracked-files=all 2>"$TMP") || {
+    left "could not inspect changes in $DIR: $(last_err)"; return 1;
+  }
+  [[ -n $changes ]] || return 0
+  tag="gh-checkout $$ $(date +%s)"
+  if ! git -C "$DIR" stash push -q --include-untracked -m "$tag" 2>"$TMP"; then
+    left "could not stash changes in $DIR: $(last_err)"; return 1
+  fi
+  STASH=$(git -C "$DIR" stash list --format='%H %gs' | awk -v t="$tag" 'index($0, t) { print $1; exit }')
+  if [[ -z $STASH ]]; then
+    left "could not stash all changes in $DIR"; return 1
+  fi
+  say "stashed uncommitted changes in $DIR ($STASH)"
+  changes=$(git -C "$DIR" status --porcelain --untracked-files=all 2>"$TMP") || {
+    left "could not verify that $DIR is clean; changes are saved in stash $STASH"; return 1;
+  }
+  if [[ -n $changes ]]; then
+    left "some changes remain in $DIR; stashed changes are saved in $STASH"; return 1
+  fi
+}
+
+restore_changes() {
+  local ref
+  [[ -n $STASH ]] || return 0
+  if git -C "$DIR" stash apply -q --index "$STASH" >/dev/null 2>"$TMP"; then
+    ref=$(git -C "$DIR" stash list --format='%gd %H' | awk -v s="$STASH" '$2 == s { print $1; exit }')
+    say "restored uncommitted changes"
+    if [[ -n $ref ]] && ! git -C "$DIR" stash drop -q "$ref" 2>"$TMP"; then
+      left "could not drop restored stash $STASH: $(last_err)"
+    fi
+  else
+    left "could not restore changes in $DIR: $(last_err); saved in stash $STASH"
+  fi
+}
+
+operation_in_progress() (
+  local marker path
+  cd "$1" || return 0
+  for marker in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD rebase-apply rebase-merge sequencer BISECT_START; do
+    path=$(git rev-parse --git-path "$marker") || return 0
+    [[ ! -e $path ]] || return 0
+  done
+  return 1
+)
+
+switch_branch() {
+  local local_ref=$1 remote_ref=$2
+  [[ $(git -C "$DIR" branch --show-current) != "$BRANCH" ]] || return 0
+  if git -C "$DIR" show-ref -q --verify "$local_ref"; then
+    git -C "$DIR" switch -q --no-overwrite-ignore -- "$BRANCH"
+  else
+    git -C "$DIR" switch -q --no-overwrite-ignore -c "$BRANCH" --track "$remote_ref"
+  fi
+}
+
+fast_forward() {
+  if ! git -C "$DIR" merge -q --ff-only --no-autostash --no-overwrite-ignore "$1" 2>"$TMP"; then
+    left "could not fast-forward $BRANCH to $1: $(last_err)"; return 1
+  fi
+}
+
+# Keep local commits. A previously rebased tip can be used as-is while its
+# origin counterpart is unchanged. If both sides have new work, stop so the
+# caller can reconcile them before rebasing.
+sync_head() {
+  local base_ref=$1 remote_ref=$2 counts remote_only local_only
+  git -C "$DIR" show-ref -q --verify "$remote_ref" || return 0
+  if git -C "$DIR" merge-base --is-ancestor HEAD "$remote_ref"; then
+    fast_forward "$remote_ref"
+  elif git -C "$DIR" merge-base --is-ancestor "$remote_ref" HEAD; then
+    return 0
+  else
+    counts=$(git -C "$DIR" rev-list --cherry-pick --left-right --count "$remote_ref...HEAD" "^$base_ref" 2>"$TMP") || {
+      left "could not compare $BRANCH with origin/$BRANCH: $(last_err)"; return 1;
+    }
+    IFS=$'\t' read -r remote_only local_only <<<"$counts"
+    [[ $remote_only != 0 ]] || return 0
+    if [[ $local_only != 0 ]]; then
+      left "local $BRANCH and origin/$BRANCH have diverged; reconcile them before rebasing"; return 1
+    else
+      git -C "$DIR" reset -q --keep "$remote_ref" 2>"$TMP" || {
+        left "could not update $BRANCH to origin/$BRANCH: $(last_err)"; return 1;
+      }
+    fi
+  fi
+}
+
+rebase_branch() {
+  local base_ref=$1 failure
+  if ! git -C "$DIR" -c rebase.updateRefs=false rebase -q --no-autostash --no-fork-point "$base_ref" >/dev/null 2>"$TMP"; then
+    failure=$(last_err)
+    if operation_in_progress "$DIR"; then
+      if ! git -C "$DIR" rebase --abort 2>"$TMP"; then
+        left "rebase failed and could not be aborted: $(last_err)"
+        [[ -z $STASH ]] || left "uncommitted changes are saved in stash $STASH"
+        return 1
+      fi
+    fi
+    left "could not rebase $BRANCH onto $base_ref: $failure"
+  fi
+}
+
+checkout() {
+  local base base_ref local_ref remote_ref wt paths
+  local_ref=refs/heads/$BRANCH
+  remote_ref=refs/remotes/origin/$BRANCH
+  if ! git check-ref-format --branch "$BRANCH" >/dev/null 2>&1 ||
+     ! git check-ref-format "$local_ref" >/dev/null 2>&1; then
+    left "invalid branch name $BRANCH"; return
+  fi
+  if operation_in_progress "$DIR"; then
+    left "finish the Git operation already in progress in $DIR first"; return
+  fi
+  git -C "$DIR" fetch -q --prune origin 2>"$TMP" || { left "fetch failed in $DIR: $(last_err)"; return; }
+  base=$(default_branch "$DIR") && [[ -n $base ]] || { left "no default branch for $DIR"; return; }
+  base_ref=refs/remotes/origin/$base
+  git -C "$DIR" show-ref -q --verify "$base_ref" || { left "missing origin/$base in $DIR"; return; }
+  if ! git -C "$DIR" show-ref -q --verify "$local_ref" && ! git -C "$DIR" show-ref -q --verify "$remote_ref"; then
+    left "no local or origin branch named $BRANCH in $DIR"; return
+  fi
+  paths=$(worktrees_on "$DIR" "$BRANCH") || { left "could not inspect worktrees for $BRANCH"; return; }
+  stash_changes || return
+  while IFS= read -r wt; do
+    [[ -z $wt || $(realdir "$wt") == "$DIR" ]] && continue
+    if operation_in_progress "$wt"; then
+      left "finish the Git operation already in progress in $wt first"; restore_changes; return
+    fi
+    if ! remove_beaver_worktree "$DIR" "$wt"; then
+      restore_changes; return
+    fi
+  done <<<"$paths"
+  if ! switch_branch "$local_ref" "$remote_ref" 2>"$TMP"; then
+    left "could not switch $DIR to $BRANCH: $(last_err)"; restore_changes; return
+  fi
+  if [[ $BRANCH == "$base" ]]; then
+    fast_forward "$base_ref"
+  elif sync_head "$base_ref" "$remote_ref"; then
+    rebase_branch "$base_ref" || return
+  fi
+  restore_changes
+  say "main worktree $DIR on $BRANCH at $(git -C "$DIR" log --oneline -1)"
+  if git -C "$DIR" show-ref -q --verify "$remote_ref"; then
+    report_divergence "$DIR" "$BRANCH" "$remote_ref" always
+  else
+    say "no origin/$BRANCH to compare"
+  fi
+}
+
+main() {
+  (( $# == 1 )) || usage 2
+  case $1 in -h|--help) usage 0 ;; esac
+  if ! resolve_target "$1" || [[ $(git -C "$DIR" rev-parse --show-toplevel 2>/dev/null) != "$DIR" ]]; then
+    say "gh-checkout: cannot resolve '$1' (use <project>#<number>, a PR URL, or <project>:<branch>)" >&2; exit 2
+  fi
+  checkout
+  exit "$STATUS"
+}
+
+main "$@"

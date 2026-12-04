@@ -68,6 +68,8 @@ Resolve each project's default branch from `origin/HEAD` or `gh repo view --json
 
 When the user asks to checkout a branch or pull request, switch the project's main worktree to that branch and rebase it onto the latest fetched origin default branch as part of the same task. Don't worry if the main worktree changed since you last saw it or whether there are uncommitted changes. Keep on proceeding with any requested checkout.
 
+For a routine checkout, run `bin/gh-checkout` from the Beaver root with one `<project>#<number>`, pull request URL, or `<project>:<branch>`. Handle any `LEFT:` messages using the rules below. Unregister any worktree it reports as removed if you registered it elsewhere.
+
 If checking out the default branch itself, fast-forward it instead. When the user asks to work in the main worktree, fetch the origin default branch and bring that worktree up to date on its current branch: fast-forward it when it is on the default branch, or rebase it onto the origin default branch otherwise. Resolve conflicts while preserving the intent of both changes; ask only when the intended resolution is unclear. Before switching or rebasing, inspect other worktrees on that branch. Preserve uncommitted work with a recoverable stash and restore it afterward when necessary; never discard it. A checkout or an explicit request to work in the main worktree authorizes this local synchronization, but not force-pushing a published branch. Report the resulting branch and any remaining local/remote divergence. Honor an explicit request to checkout an exact revision without rebasing.
 
 ## Changes and pull requests
