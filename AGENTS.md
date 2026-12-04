@@ -28,6 +28,8 @@ The project's main worktree is shared. Before you switch or rebase it, inspect i
 
 All projects live under `./projects/`. Each immediate child may be an independent Git repository. Discover them from the filesystem. Do not maintain a project registry. Treat them as independent repositories, not a monorepo.
 
+Before searching a project's code, read its root `AGENTS.md` or `CLAUDE.md` if one exists. It may have a code map that shows where to look. When your change adds, moves, or renames a feature area, update that map in the same pull request.
+
 Treat Beaver as a separate app from the projects it works in. Unless the user explicitly specifies otherwise, put project-related files, artifacts, reports, logs, and preserved worktree outputs inside the relevant project under `./projects/`, never in Beaver's own directories. Before removing a worktree, preserve any needed outputs inside the corresponding project. Do not add Beaver `.gitignore` entries to accommodate project outputs; Beaver's own code and instructions belong here.
 
 ## CLI tools
