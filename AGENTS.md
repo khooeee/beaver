@@ -70,6 +70,8 @@ Resolve each project's default branch from `origin/HEAD` or `gh repo view --json
 
 When the user asks to checkout a branch or pull request, switch the project's main worktree to that branch and rebase it onto the latest fetched origin default branch as part of the same task. Don't worry if the main worktree changed since you last saw it or whether there are uncommitted changes. Keep on proceeding with any requested checkout.
 
+For a routine checkout, run `bin/gh-checkout` from the Beaver root with one `<project>#<number>`, pull request URL, or `<project>:<branch>`. Handle any `LEFT:` messages using the rules below. Unregister any worktree it reports as removed if you registered it elsewhere.
+
 If checking out the default branch itself, fast-forward it instead. When the user asks to work in the main worktree, fetch the origin default branch and bring that worktree up to date on its current branch: fast-forward it when it is on the default branch, or rebase it onto the origin default branch otherwise. Resolve conflicts while preserving the intent of both changes; ask only when the intended resolution is unclear. Before switching or rebasing, inspect other worktrees on that branch. Preserve uncommitted work with a recoverable stash and restore it afterward when necessary; never discard it. A checkout or an explicit request to work in the main worktree authorizes this local synchronization, but not force-pushing a published branch. Report the resulting branch and any remaining local/remote divergence. Honor an explicit request to checkout an exact revision without rebasing.
 
 ## Changes and pull requests
@@ -77,6 +79,8 @@ If checking out the default branch itself, fast-forward it instead. When the use
 When the user requests code changes, isolate them in a git worktree and put them on a pull request by default. Prefer one worktree per pull request. Reuse that worktree and pull request when later requests continue the same work. You may still open more than one pull request, including across projects.
 
 Once a pull request is created, output the full link to it in your response. Do not merge a pull request unless the user explicitly asks. When merging, squash-and-merge.
+
+To merge, run `bin/gh-merge` from the Beaver root with every pull request to merge, as `<project>#<number>` or its URL. It merges them in order and does the cleanup and synchronization below in one call. Unless the user names specific ones, pass every open pull request from this task. If you registered worktrees anywhere, such as working folders, unregister the ones it reports as removed. Handle only what it reports as `LEFT:`, following the rules below.
 
 When creating or updating a pull request, write the description as a prompt: one that, given a fresh checkout of the base branch, could regenerate the work in the pull request in a single shot. Cover the intent, the outcome, the key design decisions, and the constraints that shaped the change. Stay at the level of concepts and behavior. Do not enumerate files, functions, or step-by-step edits, and do not restate the diff. Keep the description current as the pull request changes.
 
