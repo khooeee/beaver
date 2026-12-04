@@ -1,0 +1,174 @@
+#!/usr/bin/env bash
+# Squash-merge Beaver pull requests, then clean up after them in one step:
+# remove their clean worktrees, delete their branches, and bring each
+# project's main worktree up to date with its default branch.
+#
+# Usage: gh-merge <project>#<number>|<pull-request-url> ...
+#
+# Merges in the order given and stops at the first pull request it cannot
+# merge; cleanup and sync still run for the ones already merged.
+# Anything that needs judgment is left alone and reported with "LEFT:".
+# Exits 1 if any pull request was not merged or anything was left behind.
+# Compatible with macOS's bash 3.2.
+
+set -uo pipefail
+
+BEAVER_ROOT=${BEAVER_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)}
+WORKTREES=$(cd "$BEAVER_ROOT" && pwd -P)/worktrees
+TMP=$(mktemp)
+trap 'rm -f "$TMP"' EXIT
+STATUS=0
+SYNC_DIRS=""
+
+say() { printf '%s\n' "$*"; }
+left() { printf 'LEFT: %s\n' "$*"; STATUS=1; }
+last_err() { grep -v '^[[:space:]]*$' "$TMP" | tail -n 1; }
+realdir() { (cd "$1" 2>/dev/null && pwd -P) || printf '%s\n' "$1"; }
+
+usage() {
+  sed -n '2,12s/^# \{0,1\}//p' "${BASH_SOURCE[0]}"
+  exit "${1:-0}"
+}
+
+# Prints "<project dir>\t<number>" for "<project>#<n>" or a GitHub PR URL.
+resolve() {
+  local arg=$1 dir="" num="" repo d url
+  case $arg in
+    https://github.com/*/pull/*)
+      repo=${arg#https://github.com/}; repo=${repo%%/pull/*}
+      num=${arg##*/pull/}; num=${num%%[/?#]*}
+      for d in "$BEAVER_ROOT"/projects/*/; do
+        url=$(git -C "$d" remote get-url origin 2>/dev/null) || continue
+        case ${url%.git} in *[:/]"$repo") dir=${d%/}; break ;; esac
+      done ;;
+    *'#'*) dir=$BEAVER_ROOT/projects/${arg%%#*}; num=${arg##*#} ;;
+  esac
+  [[ -n $dir && -d $dir && $num =~ ^[0-9]+$ ]] || return 1
+  printf '%s\t%s\n' "$(realdir "$dir")" "$num"
+}
+
+default_branch() {
+  local b
+  if b=$(git -C "$1" symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null); then
+    printf '%s\n' "${b#origin/}"
+  else
+    (cd "$1" && gh repo view --json defaultBranchRef -q .defaultBranchRef.name)
+  fi
+}
+
+# Paths of worktrees that have <branch> checked out.
+worktrees_on() {
+  git -C "$1" worktree list --porcelain |
+    awk -v ref="refs/heads/$2" '/^worktree /{p=substr($0,10)} $0=="branch " ref {print p}'
+}
+
+dirty() { [[ -n $(git -C "$1" status --porcelain 2>/dev/null) ]]; }
+tracked_changes() { [[ -n $(git -C "$1" status --porcelain --untracked-files=no 2>/dev/null) ]]; }
+
+# Removes or switches every worktree on the branch, then deletes the branch
+# locally and on origin unless something had to be left behind.
+cleanup() {
+  local dir=$1 branch=$2 oid=$3 cross=$4 base=$5 wt real keep=0
+  while IFS= read -r wt; do
+    [[ -z $wt ]] && continue
+    real=$(realdir "$wt")
+    if [[ $real == "$dir" ]]; then
+      if tracked_changes "$dir"; then left "main worktree $dir is on $branch with uncommitted changes"; keep=1
+      elif git -C "$dir" switch -q "$base" 2>"$TMP"; then say "switched main worktree to $base"
+      else left "could not switch main worktree to $base: $(last_err)"; keep=1; fi
+    elif [[ $real != "$WORKTREES"/* ]]; then
+      left "worktree $wt is outside Beaver's worktrees and has $branch checked out"; keep=1
+    elif dirty "$real"; then
+      left "worktree $wt has uncommitted changes"; keep=1
+    elif git -C "$dir" worktree remove "$wt" 2>"$TMP"; then
+      say "removed worktree $wt"
+    else
+      left "could not remove worktree $wt: $(last_err)"; keep=1
+    fi
+  done < <(worktrees_on "$dir" "$branch")
+  if (( keep )); then left "kept branch $branch because a worktree still uses it"; return; fi
+
+  if git -C "$dir" show-ref -q --verify "refs/heads/$branch"; then
+    if [[ $(git -C "$dir" rev-parse "refs/heads/$branch") == "$oid" ]]; then
+      git -C "$dir" branch -q -D "$branch" && say "deleted local branch $branch"
+    else
+      left "local branch $branch differs from the merged pull request"
+    fi
+  fi
+  if [[ $cross != true ]] && git -C "$dir" ls-remote -q --exit-code --heads origin "$branch" >/dev/null 2>&1; then
+    if git -C "$dir" push -q origin --delete "$branch" 2>"$TMP"; then say "deleted origin/$branch"
+    else left "could not delete origin/$branch: $(last_err)"; fi
+  fi
+}
+
+# Merges one pull request and cleans up after it. Returns 1 if not merged.
+merge_one() {
+  local dir=$1 num=$2 info state branch oid cross url base
+  if ! info=$(cd "$dir" && gh pr view "$num" \
+      --json state,headRefName,headRefOid,isCrossRepository,url \
+      -q '[.state,.headRefName,.headRefOid,.isCrossRepository,.url]|@tsv' 2>"$TMP"); then
+    left "could not read pull request $num in $dir: $(last_err)"; return 1
+  fi
+  IFS=$'\t' read -r state branch oid cross url <<<"$info"
+  case $state in
+    MERGED) say "already merged $url" ;;
+    OPEN)
+      if (cd "$dir" && gh pr merge "$num" --squash) >"$TMP" 2>&1; then say "merged $url"
+      else left "did not merge $url: $(last_err)"; return 1; fi ;;
+    *) left "did not merge $url: it is $state"; return 1 ;;
+  esac
+  base=$(default_branch "$dir") || { left "no default branch for $dir"; return 0; }
+  cleanup "$dir" "$branch" "$oid" "$cross" "$base"
+  case $'\n'$SYNC_DIRS in *$'\n'"$dir"$'\n'*) ;; *) SYNC_DIRS+="$dir"$'\n' ;; esac
+}
+
+# Brings the main worktree up to date: fast-forward on the default branch,
+# rebase any other branch. Also fast-forwards the local default branch ref.
+sync_project() {
+  local dir=$1 base cur counts
+  say "== $dir"
+  git -C "$dir" fetch -q --prune origin 2>"$TMP" || { left "fetch failed in $dir: $(last_err)"; return; }
+  base=$(default_branch "$dir") || { left "no default branch for $dir"; return; }
+  cur=$(git -C "$dir" branch --show-current)
+  if [[ -z $cur ]]; then
+    left "main worktree $dir is on a detached HEAD; not synced"
+  elif [[ $cur == "$base" ]]; then
+    if git -C "$dir" merge -q --ff-only --autostash "origin/$base" 2>"$TMP"; then
+      say "main worktree on $base at $(git -C "$dir" log --oneline -1)"
+    else left "could not fast-forward $base in $dir: $(last_err)"; fi
+  elif git -C "$dir" rebase -q --autostash "origin/$base" >/dev/null 2>"$TMP"; then
+    say "rebased main worktree branch $cur onto origin/$base"
+    if counts=$(git -C "$dir" rev-list --left-right --count "$cur...@{upstream}" 2>/dev/null); then
+      set -- $counts
+      [[ $1 == 0 && $2 == 0 ]] || say "local $cur is $1 ahead and $2 behind its upstream (not pushed)"
+    fi
+  else
+    git -C "$dir" rebase --abort 2>/dev/null
+    left "rebasing $cur onto origin/$base in $dir hit conflicts; aborted, nothing changed"
+  fi
+  if [[ $cur != "$base" && -z $(worktrees_on "$dir" "$base") ]] &&
+     git -C "$dir" show-ref -q --verify "refs/heads/$base"; then
+    git -C "$dir" fetch -q origin "$base:$base" 2>/dev/null ||
+      left "local $base in $dir has diverged from origin/$base; left it"
+  fi
+}
+
+main() {
+  local arg target dir num
+  (( $# )) || usage 2
+  case $1 in -h|--help) usage 0 ;; esac
+  for arg in "$@"; do
+    resolve "$arg" >/dev/null || { say "gh-merge: cannot resolve '$arg' (use <project>#<number> or a PR URL)" >&2; exit 2; }
+  done
+  for arg in "$@"; do
+    target=$(resolve "$arg")
+    IFS=$'\t' read -r dir num <<<"$target"
+    merge_one "$dir" "$num" || break
+  done
+  while IFS= read -r dir; do
+    [[ -n $dir ]] && sync_project "$dir"
+  done <<<"$SYNC_DIRS"
+  exit "$STATUS"
+}
+
+main "$@"

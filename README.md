@@ -27,7 +27,7 @@ Add `TERMINOLOGY.md` if you have terms that refer to some aspect of your project
 ## Default Conventions
 
 - Any requested code change will create a worktree, push the relevant changes & open a PR immediately.  Any further changes will commit and push to the PR.
-- When the PR is merged or closed, it will delete all associated worktrees & branches.  If your main worktree is on the same branch, it will also switch back to the default branch and fast forward it to latest.
+- When the PR is merged or closed, it will delete all associated worktrees & branches.  If your main worktree is on the same branch, it will also switch back to the default branch and fast forward it to latest.  Merging runs `bin/gh-merge <project>#<number> ...`, which does the merge and all of this cleanup in one step.
 - When you ask to checkout a branch or PR, it means to checkout that branch on the main worktree.  This operation will also fast-forward or rebase on the default branch's latest SHA.
 
 ## Why the name beaver?
