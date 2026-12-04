@@ -65,6 +65,16 @@ worktrees_on() {
 dirty() { [[ -n $(git -C "$1" status --porcelain 2>/dev/null) ]]; }
 tracked_changes() { [[ -n $(git -C "$1" status --porcelain --untracked-files=no 2>/dev/null) ]]; }
 
+# True when every commit on the local branch is either on origin/<base> or
+# matches a commit in the merged pull request by content. A checkout rebases
+# the branch, so its commit ids no longer match the pull request's.
+only_merged_work() {
+  local dir=$1 branch=$2 oid=$3 base=$4 extra
+  extra=$(git -C "$dir" rev-list --cherry-pick --right-only \
+    "$oid...refs/heads/$branch" "^origin/$base" 2>/dev/null) || return 1
+  [[ -z $extra ]]
+}
+
 # Removes or switches every worktree on the branch, then deletes the branch
 # locally and on origin unless something had to be left behind.
 cleanup() {
@@ -89,10 +99,10 @@ cleanup() {
   if (( keep )); then left "kept branch $branch because a worktree still uses it"; return; fi
 
   if git -C "$dir" show-ref -q --verify "refs/heads/$branch"; then
-    if [[ $(git -C "$dir" rev-parse "refs/heads/$branch") == "$oid" ]]; then
+    if only_merged_work "$dir" "$branch" "$oid" "$base"; then
       git -C "$dir" branch -q -D "$branch" && say "deleted local branch $branch"
     else
-      left "local branch $branch differs from the merged pull request"
+      left "local branch $branch has commits that are not in the merged pull request"
     fi
   fi
   if [[ $cross != true ]] && git -C "$dir" ls-remote -q --exit-code --heads origin "$branch" >/dev/null 2>&1; then
