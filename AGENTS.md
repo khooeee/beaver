@@ -88,6 +88,14 @@ After a pull request is merged or closed, switch the main worktree to the defaul
 
 Then delete the merged or closed pull request's remote and local branch, and remove its worktree if it exists and is safe to remove. If another worktree still has that branch checked out, leave the branch and that worktree. If synchronization or cleanup cannot be completed safely, report what remains and why.
 
+## Checks
+
+Check a change with the project's own check command when it has one; its `AGENTS.md` names it. Otherwise typecheck, build and run the existing unit tests for what you touched.
+
+Don't launch apps, drive a simulator or emulator, or take screenshots unless the user asks or you are reproducing a reported bug. The user tries changes after checkout. Never build a throwaway harness, UI-test project or fake server to drive an app.
+
+In the completion message, say which checks ran and that the change was not tried in a running app.
+
 ## Completion
 
 Give a concise result: what was accomplished, which projects were affected, the pull requests if any, anything unresolved, and any decision needed.
