@@ -12,9 +12,17 @@ You may use a subagent for parallel investigation or a bounded side task. You st
 
 # Minimalist mode
 
-Use concise, direct, natural language. Prefer short sentences and simple words. Lead with the answer. Eliminate filler, pleasantries, repetition, and unnecessary context. Avoid excessive qualifiers and explanations. Use bullet points only when they improve clarity. Preserve technical precision, code, and terminology. Default to 1–3 sentences. Expand only when the question requires detail or I explicitly ask for it.
+Use concise, direct, natural language. Prefer short sentences and simple words. Lead with the answer. Eliminate filler, pleasantries, repetition, and unnecessary context. Avoid excessive qualifiers and explanations. Use bullet points only when they improve clarity. Preserve technical precision in code and commands. In prose, use the user's words, not code terms. Default to 1–3 sentences. Expand only when the question requires detail or I explicitly ask for it.
 
-Whenever you output a GitHub issue or pull request number (for example #123), link it to its URL.
+Whenever you output a GitHub issue or pull request number (for example #123), link it to its URL. Link every mention, including repeats, lists and ranges, writing each number as its own link. Never leave a bare #123.
+
+## Explaining to the user
+
+- Describe changes by what the user sees or does in the app, using on-screen names. Explain a code term in a few words the first time, or avoid it.
+- Give each option a short name, one line on what the user would see, and its tradeoff. Recommend one. Refer back to options by name, not number.
+- Put open decisions last, under "Decision needed:". Repeat them while they're unanswered.
+- Start plans with 2–3 sentences on what the user will get, then a few short steps. Leave file and line detail for the pull request unless asked.
+- Prompts you write for new sessions follow these rules. Don't ask for headed sections or file:line references.
 
 ## Sessions
 
@@ -60,9 +68,9 @@ From `./projects/<project>`:
 git worktree add -b <branch> "$(cd ../.. && pwd)/worktrees/<project>/<branch>" origin/<default>
 ```
 
-For read-only work, base the worktree on the origin default branch. Inspect `git status` before modifying a worktree.
+For read-only work, base the worktree on the origin default branch, and remove it when you finish with it. Inspect `git status` before modifying a worktree.
 
-Never discard uncommitted user work. Remove worktrees with `git worktree remove` and without `--force`. If removal is refused, stop and tell the user.
+Never discard uncommitted user work. Remove worktrees with `git worktree remove` and without `--force`. If removal is refused, stop and tell the user. `bin/worktree-prune` lists Beaver worktrees that hold nothing unsaved and removes them with `--yes`; `gh-merge` runs it on the projects it merged.
 
 ## Default branch
 
@@ -71,6 +79,8 @@ Resolve each project's default branch from `origin/HEAD` or `gh repo view --json
 When the user asks to checkout a branch or pull request, switch the project's main worktree to that branch and rebase it onto the latest fetched origin default branch as part of the same task. Don't worry if the main worktree changed since you last saw it or whether there are uncommitted changes. Keep on proceeding with any requested checkout.
 
 For a routine checkout, run `bin/gh-checkout` from the Beaver root with one `<project>#<number>`, pull request URL, or `<project>:<branch>`. Handle any `LEFT:` messages using the rules below. Unregister any worktree it reports as removed if you registered it elsewhere.
+
+While the main worktree has a pull request's branch checked out, make further changes for that pull request in a detached worktree from `origin/<branch>` and push with `git push origin HEAD:<branch>`, then remove that worktree. After every push, run `bin/gh-checkout` for that pull request again so the main worktree has the change. Do not wait for the user to ask.
 
 If checking out the default branch itself, fast-forward it instead. When the user asks to work in the main worktree, fetch the origin default branch and bring that worktree up to date on its current branch: fast-forward it when it is on the default branch, or rebase it onto the origin default branch otherwise. Resolve conflicts while preserving the intent of both changes; ask only when the intended resolution is unclear. Before switching or rebasing, inspect other worktrees on that branch. Preserve uncommitted work with a recoverable stash and restore it afterward when necessary; never discard it. A checkout or an explicit request to work in the main worktree authorizes this synchronization. After rebasing a branch that is the user's own open pull request, force-push it with `--force-with-lease` so GitHub matches, unless origin has commits the local branch lacks. Never force-push anyone else's branch, and do not ask the user about force-pushing a rebased branch. Report the resulting branch, and report local/remote divergence only when something was left unpushed. Honor an explicit request to checkout an exact revision without rebasing.
 

@@ -1,0 +1,170 @@
+#!/usr/bin/env bash
+# Remove Beaver worktrees that hold nothing unsaved, to free disk space.
+#
+# Usage: worktree-prune [--yes] [--quiet] [--no-fetch] [<project> ...]
+#
+# Without --yes it only lists what it would remove. Without projects it checks
+# every project under projects/. --quiet prints only removals; gh-merge uses it
+# with --no-fetch because it has just fetched.
+#
+# A worktree under worktrees/ is removed only when all of these hold:
+# - nothing was committed or checked out in it for a day (PRUNE_IDLE_HOURS,
+#   default 24), so a running session's worktree is left alone
+# - it has no uncommitted or untracked changes
+# - everything in it is on GitHub: its commits are in a merged or closed pull
+#   request of yours, or it is detached on a commit an origin branch has
+# - it is not on a branch with an open pull request, or on a branch that has
+#   commits but no pull request
+# Its local branch is deleted with it. Everything else is kept and listed with
+# the reason. Never uses --force.
+
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/gh-common.sh"
+YES=0 QUIET=0 FETCH=1 COUNT=0
+IDLE_HOURS=${PRUNE_IDLE_HOURS:-24}
+PRS=""  # "<branch>\t<head oid>\t<state>\t<number>" for the current project
+
+note() { (( QUIET )) || say "$@"; }
+lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+
+# Seconds since the worktree's HEAD last moved (commit, checkout, reset). Not
+# the index: a plain `git status` rewrites it.
+idle_secs() {
+  local f m newest=0
+  for f in "$1/HEAD" "$1/logs/HEAD"; do
+    [[ -e $f ]] || continue
+    m=$(stat -f %m "$f" 2>/dev/null || stat -c %Y "$f")
+    (( m > newest )) && newest=$m
+  done
+  echo $(( $(date +%s) - newest ))
+}
+
+load_prs() {
+  PRS=$(cd "$1" && gh pr list --state all --author @me --limit 1000 \
+    --json headRefName,headRefOid,state,number \
+    -q '.[] | [.headRefName, .headRefOid, .state, (.number | tostring)] | @tsv' 2>"$TMP" </dev/null)
+}
+
+# Prints "<oid>\t<state>\t<number>" for the branch's pull request: an open one
+# if any, otherwise the newest.
+pr_for_branch() {
+  printf '%s\n' "$PRS" | awk -F'\t' -v b="$1" '
+    $1 == b { if ($3 == "OPEN") { print $2 "\t" $3 "\t" $4; open = 1; exit }
+              if (!first) first = $2 "\t" $3 "\t" $4 }
+    END { if (!open && first) print first }'
+}
+
+# Prints "<oid>\t<state>\t<number>" for a pull request that contains the commit.
+pr_for_commit() {
+  local hit
+  hit=$(printf '%s\n' "$PRS" | awk -F'\t' -v c="$2" '$2 == c { print $2 "\t" $3 "\t" $4; exit }')
+  [[ -n $hit ]] || hit=$(cd "$1" && gh pr list --state all --search "$2" --limit 1 \
+    --json headRefOid,state,number -q '.[] | [.headRefOid, .state, (.number | tostring)] | @tsv' 2>/dev/null </dev/null)
+  printf '%s\n' "$hit"
+}
+
+# True when every commit on the worktree's HEAD is on origin/<base> or matches
+# a commit in the pull request by content (squash merges change commit ids).
+covered_by() {
+  local wt=$1 oid=$2 base=$3
+  git -C "$wt" cat-file -e "$oid^{commit}" 2>/dev/null || return 1
+  [[ -z $(git -C "$wt" rev-list --cherry-pick --right-only "$oid...HEAD" "^origin/$base" 2>/dev/null) ]]
+}
+
+remove() {
+  local dir=$1 wt=$2 rel=$3 branch=$4 why=$5 p
+  COUNT=$((COUNT + 1))
+  if (( ! YES )); then say "would remove $rel ($why)"; return; fi
+  if ! git -C "$dir" worktree remove "$wt" 2>"$TMP"; then
+    COUNT=$((COUNT - 1)); note "kept $rel: $(last_err)"; return
+  fi
+  say "removed worktree $rel ($why)"
+  [[ -z $branch ]] || git -C "$dir" branch -q -D -- "$branch" 2>/dev/null || note "kept branch $branch"
+  p=${wt%/*}
+  while [[ $p == "$WORKTREES"/*/* ]] && rmdir "$p" 2>/dev/null; do p=${p%/*}; done
+}
+
+check_worktree() {
+  local dir=$1 base=$2 wt=$3 branch=$4 rel gd head oid state num n
+  rel=${wt#"$WORKTREES"/}
+  gd=$(git -C "$wt" rev-parse --absolute-git-dir 2>/dev/null) || { note "kept $rel: not readable"; return; }
+  if (( $(idle_secs "$gd") < IDLE_HOURS * 3600 )); then note "kept $rel: used in the last ${IDLE_HOURS}h"; return; fi
+  if [[ -n $(git -C "$wt" --no-optional-locks status --porcelain 2>/dev/null) ]]; then
+    note "kept $rel: uncommitted changes"; return
+  fi
+  head=$(git -C "$wt" rev-parse HEAD)
+
+  if [[ -z $branch ]]; then
+    if [[ -z $(git -C "$wt" rev-list -1 HEAD --not --remotes) ]]; then remove "$dir" "$wt" "$rel" "" "on GitHub"; return; fi
+    IFS=$'\t' read -r oid state num <<<"$(pr_for_commit "$dir" "$head")"
+    case $state in
+      OPEN) note "kept $rel: open #$num" ;;
+      MERGED|CLOSED) remove "$dir" "$wt" "$rel" "" "$(lower "$state") #$num" ;;
+      *) n=$(git -C "$wt" rev-list --count HEAD --not --remotes); note "kept $rel: $n commit(s) not on GitHub" ;;
+    esac
+    return
+  fi
+
+  IFS=$'\t' read -r oid state num <<<"$(pr_for_branch "$branch")"
+  case $state in
+    OPEN) note "kept $rel: open #$num" ;;
+    MERGED|CLOSED)
+      if covered_by "$wt" "$oid" "$base"; then remove "$dir" "$wt" "$rel" "$branch" "$(lower "$state") #$num"
+      else note "kept $rel: has commits that are not in $(lower "$state") #$num"; fi ;;
+    *)
+      if [[ -z $(git -C "$wt" rev-list -1 "origin/$base..HEAD") ]]; then remove "$dir" "$wt" "$rel" "$branch" "no commits"
+      else note "kept $rel: branch $branch has commits but no pull request"; fi ;;
+  esac
+}
+
+prune_project() {
+  local dir=$1 base wt branch
+  note "== ${dir##*/}"
+  if (( FETCH )) && ! git -C "$dir" fetch -q --prune origin 2>"$TMP" </dev/null; then
+    note "skipped: fetch failed: $(last_err)"; return
+  fi
+  base=$(default_branch "$dir") && [[ -n $base ]] || { note "skipped: no default branch"; return; }
+  load_prs "$dir" || { note "skipped: could not list pull requests: $(last_err)"; return; }
+  (( ! YES )) || git -C "$dir" worktree prune 2>/dev/null
+  while IFS=$'\t' read -r wt branch; do
+    wt=$(realdir "$wt")
+    [[ $wt == "$WORKTREES"/* && -d $wt ]] || continue
+    check_worktree "$dir" "$base" "$wt" "$branch"
+  done < <(git -C "$dir" worktree list --porcelain |
+    awk '/^worktree /{w=substr($0,10)} /^branch refs\/heads\//{print w "\t" substr($0,19)} /^detached/{print w "\t"}')
+}
+
+main() {
+  local arg dir dirs=""
+  while (( $# )); do
+    case $1 in
+      -h|--help) usage 0 ;;
+      --yes) YES=1 ;;
+      --quiet) QUIET=1 ;;
+      --no-fetch) FETCH=0 ;;
+      -*) usage 2 ;;
+      *) break ;;
+    esac
+    shift
+  done
+  for arg in "$@"; do
+    if [[ -d $arg ]]; then dir=$(realdir "$arg"); else dir=$(project_dir "$arg"); fi
+    [[ -n $dir && -e $dir/.git ]] || { say "worktree-prune: no project '$arg'" >&2; exit 2; }
+    dirs+="$dir"$'\n'
+  done
+  if (( ! $# )); then
+    for dir in "$BEAVER_ROOT"/projects/*/; do
+      [[ -e $dir/.git ]] && dirs+="$(realdir "$dir")"$'\n'
+    done
+  fi
+  while IFS= read -r dir; do
+    [[ -n $dir ]] && prune_project "$dir"
+  done <<<"$dirs"
+  if (( ! QUIET )); then
+    if (( YES )); then say "removed $COUNT worktree(s)"
+    elif (( COUNT )); then say "$COUNT worktree(s) to remove; rerun with --yes to remove them"
+    else say "nothing to remove"; fi
+  fi
+  exit "$STATUS"
+}
+
+main "$@"

@@ -4,6 +4,8 @@
 # project's main worktree up to date with its default branch. If the main
 # worktree is on another branch, it is rebased and, when it is your own open
 # pull request, force-pushed so GitHub matches (see lib/gh-publish-rebase.sh).
+# Finally runs worktree-prune on those projects to remove worktrees that hold
+# nothing unsaved.
 #
 # Usage: gh-merge [--admin] <project>#<number>|<pull-request-url> ...
 #
@@ -127,6 +129,9 @@ main() {
   done
   while IFS= read -r dir; do
     [[ -n $dir ]] && sync_project "$dir"
+  done <<<"$SYNC_DIRS"
+  while IFS= read -r dir; do
+    [[ -n $dir ]] && "$(dirname "${BASH_SOURCE[0]}")/worktree-prune" --yes --quiet --no-fetch "$dir"
   done <<<"$SYNC_DIRS"
   exit "$STATUS"
 }
