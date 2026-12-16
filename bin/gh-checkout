@@ -7,11 +7,13 @@
 # First removes Beaver's clean worktree for the branch, because a branch can
 # only be checked out in one worktree. Uncommitted work in the main worktree
 # is stashed and restored afterward. Checking out the default branch
-# fast-forwards it instead of rebasing. Never pushes.
+# fast-forwards it instead of rebasing. A rebased branch that is your own open
+# pull request is force-pushed so GitHub matches (see lib/gh-publish-rebase.sh).
 # Use an open PR from the project's origin, or a local or origin branch.
 # Anything that needs judgment is reported with "LEFT:" and exits 1.
 
 source "$(dirname "${BASH_SOURCE[0]}")/../lib/gh-common.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/gh-publish-rebase.sh"
 DIR="" BRANCH="" STASH=""
 
 # Sets DIR and BRANCH from the argument. Returns 1 if it cannot.
@@ -139,7 +141,7 @@ rebase_branch() {
 }
 
 checkout() {
-  local base base_ref local_ref remote_ref wt paths
+  local base base_ref local_ref remote_ref wt paths pre
   local_ref=refs/heads/$BRANCH
   remote_ref=refs/remotes/origin/$BRANCH
   if ! git check-ref-format --branch "$BRANCH" >/dev/null 2>&1 ||
@@ -173,14 +175,15 @@ checkout() {
   if [[ $BRANCH == "$base" ]]; then
     fast_forward "$base_ref"
   elif sync_head "$base_ref" "$remote_ref"; then
+    pre=$(git -C "$DIR" rev-parse HEAD)
     rebase_branch "$base_ref" || return
   fi
   restore_changes
   say "main worktree $DIR on $BRANCH at $(git -C "$DIR" log --oneline -1)"
-  if git -C "$DIR" show-ref -q --verify "$remote_ref"; then
-    report_divergence "$DIR" "$BRANCH" "$remote_ref" always
-  else
-    say "no origin/$BRANCH to compare"
+  if [[ -n $pre ]]; then
+    publish_rebase "$DIR" "$BRANCH" "$pre" "$base_ref"
+  elif git -C "$DIR" show-ref -q --verify "$remote_ref"; then
+    report_divergence "$DIR" "$BRANCH" "$remote_ref"
   fi
 }
 

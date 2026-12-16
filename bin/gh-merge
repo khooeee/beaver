@@ -1,9 +1,15 @@
 #!/usr/bin/env bash
 # Squash-merge Beaver pull requests, then clean up after them in one step:
 # remove their clean worktrees, delete their branches, and bring each
-# project's main worktree up to date with its default branch.
+# project's main worktree up to date with its default branch. If the main
+# worktree is on another branch, it is rebased and, when it is your own open
+# pull request, force-pushed so GitHub matches (see lib/gh-publish-rebase.sh).
 #
-# Usage: gh-merge <project>#<number>|<pull-request-url> ...
+# Usage: gh-merge [--admin] <project>#<number>|<pull-request-url> ...
+#
+# --admin merges with admin rights, bypassing branch protection. A project
+# whose git config sets beaver.adminMerge=true admin-merges by default, but
+# only when its checks pass (see lib/gh-admin-merge.sh).
 #
 # Merges in the order given and stops at the first pull request it cannot
 # merge; cleanup and sync still run for the ones already merged.
@@ -11,6 +17,8 @@
 # Exits 1 if any pull request was not merged or anything was left behind.
 
 source "$(dirname "${BASH_SOURCE[0]}")/../lib/gh-common.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/gh-publish-rebase.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/gh-admin-merge.sh"
 SYNC_DIRS=""
 
 # True when every commit on the local branch is either on origin/<base> or
@@ -54,18 +62,21 @@ cleanup() {
 
 # Merges one pull request and cleans up after it. Returns 1 if not merged.
 merge_one() {
-  local dir=$1 num=$2 info state branch oid cross url base
+  local dir=$1 num=$2 info state branch oid cross url review base
   if ! info=$(cd "$dir" && gh pr view "$num" \
-      --json state,headRefName,headRefOid,isCrossRepository,url \
-      -q '[.state,.headRefName,.headRefOid,.isCrossRepository,.url]|@tsv' 2>"$TMP"); then
+      --json state,headRefName,headRefOid,isCrossRepository,url,reviewDecision \
+      -q '[.state,.headRefName,.headRefOid,.isCrossRepository,.url,.reviewDecision]|@tsv' 2>"$TMP"); then
     left "could not read pull request $num in $dir: $(last_err)"; return 1
   fi
-  IFS=$'\t' read -r state branch oid cross url <<<"$info"
+  IFS=$'\t' read -r state branch oid cross url review <<<"$info"
   case $state in
     MERGED) say "already merged $url" ;;
     OPEN)
-      if (cd "$dir" && gh pr merge "$num" --squash) >"$TMP" 2>&1; then say "merged $url"
-      else left "did not merge $url: $(last_err)"; return 1; fi ;;
+      choose_admin "$dir" "$num" "$url" "$review" || return 1
+      if (cd "$dir" && gh pr merge "$num" --squash ${ADMIN_ARG:+"$ADMIN_ARG"}) >"$TMP" 2>&1; then
+        say "merged $url${ADMIN_ARG:+ with admin rights}"
+      elif [[ -n $ADMIN_ARG ]]; then left "did not merge $url: $(last_err)"; return 1
+      else left "did not merge $url: $(last_err)$(review_hint "$dir" "$review")"; return 1; fi ;;
     *) left "did not merge $url: it is $state"; return 1 ;;
   esac
   base=$(default_branch "$dir") || { left "no default branch for $dir"; return 0; }
@@ -74,9 +85,10 @@ merge_one() {
 }
 
 # Brings the main worktree up to date: fast-forward on the default branch,
-# rebase any other branch. Also fast-forwards the local default branch ref.
+# rebase and publish any other branch. Also fast-forwards the local default
+# branch ref.
 sync_project() {
-  local dir=$1 base cur
+  local dir=$1 base cur pre
   say "== $dir"
   git -C "$dir" fetch -q --prune origin 2>"$TMP" || { left "fetch failed in $dir: $(last_err)"; return; }
   base=$(default_branch "$dir") || { left "no default branch for $dir"; return; }
@@ -87,9 +99,10 @@ sync_project() {
     if git -C "$dir" merge -q --ff-only --autostash "origin/$base" 2>"$TMP"; then
       say "main worktree on $base at $(git -C "$dir" log --oneline -1)"
     else left "could not fast-forward $base in $dir: $(last_err)"; fi
-  elif git -C "$dir" rebase -q --autostash "origin/$base" >/dev/null 2>"$TMP"; then
+  elif pre=$(git -C "$dir" rev-parse HEAD) &&
+       git -C "$dir" rebase -q --autostash "origin/$base" >/dev/null 2>"$TMP"; then
     say "rebased main worktree branch $cur onto origin/$base"
-    report_divergence "$dir" "$cur"
+    publish_rebase "$dir" "$cur" "$pre" "refs/remotes/origin/$base"
   else
     git -C "$dir" rebase --abort 2>/dev/null
     left "rebasing $cur onto origin/$base in $dir hit conflicts; aborted, nothing changed"
@@ -103,8 +116,8 @@ sync_project() {
 
 main() {
   local arg dir num
+  case ${1:-} in -h|--help) usage 0 ;; --admin) ADMIN_FLAG=1; shift ;; esac
   (( $# )) || usage 2
-  case $1 in -h|--help) usage 0 ;; esac
   for arg in "$@"; do
     resolve_pr "$arg" >/dev/null || { say "gh-merge: cannot resolve '$arg' (use <project>#<number> or a PR URL)" >&2; exit 2; }
   done

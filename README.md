@@ -22,13 +22,15 @@ ln -s ../beaver-code projects
 
 Rationale: Claude Code and Pi will walk upwards and load `AGENTS.md`.  If your code was in `~/beaver/projects` and you created the symlink `~/beaver-code` instead, you would likely find that when you start your Claude Code or Pi session in `~/beaver-code/projectName`, it starts to create worktrees for your changes as if it was following beaver's rules which is likely what you didn't intend.
 
-Add `TERMINOLOGY.md` if you have terms that refer to some aspect of your project (i.e. it's useful as a shortcut for a project subdirectory).
+Add `WORKSPACE.md` to describe your workspace: shorthand for projects or their subdirectories, data sources, and the tools and logins available on your machine. It's ignored by Git, so it stays personal.
 
 ## Default Conventions
 
 - Any requested code change will create a worktree, push the relevant changes & open a PR immediately.  Any further changes will commit and push to the PR.
 - When the PR is merged or closed, it will delete all associated worktrees & branches.  If your main worktree is on the same branch, it will also switch back to the default branch and fast forward it to latest.  Merging runs `bin/gh-merge <project>#<number> ...`, which does the merge and all of this cleanup in one step.
 - `bin/gh-checkout` takes one `<project>#<number>`, pull request URL, or `<project>:<branch>`. It checks out the branch in the project's main worktree and rebases it onto the latest default branch. Checking out the default branch fast-forwards it.
+- Whenever `gh-checkout` or `gh-merge` rebases a branch in a main worktree, it force-pushes it (`--force-with-lease`) if the branch is your own open PR and GitHub has nothing the local copy lacks, so the PR stays in sync. Other people's branches are never pushed.
+- `bin/gh-merge --admin` merges with admin rights. To make that a project's default, run `git -C projects/<project> config beaver.adminMerge true`; it then admin-merges only when no check failed or is still running and no reviewer requested changes. The setting lives in the project's local git config, so nothing is committed.
 
 ## Why the name beaver?
 

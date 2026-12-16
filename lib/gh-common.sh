@@ -91,7 +91,7 @@ report_divergence() {
   local other=${3:-$2@\{upstream\}} counts ahead behind
   counts=$(git -C "$1" rev-list --left-right --count "refs/heads/$2...$other" 2>/dev/null) || return 0
   IFS=$'\t' read -r ahead behind <<<"$counts"
-  if [[ ${4:-} == always || $ahead != 0 || $behind != 0 ]]; then
+  if [[ $ahead != 0 || $behind != 0 ]]; then
     say "local $2 is $ahead ahead and $behind behind ${other#refs/remotes/}"
   fi
 }
