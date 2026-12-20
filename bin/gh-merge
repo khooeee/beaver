@@ -7,20 +7,28 @@
 # Finally runs worktree-prune on those projects to remove worktrees that hold
 # nothing unsaved.
 #
-# Usage: gh-merge [--admin] <project>#<number>|<pull-request-url> ...
+# Usage: gh-merge [--admin | --auto] <project>#<number>|<pull-request-url> ...
 #
 # --admin merges with admin rights, bypassing branch protection. A project
-# whose git config sets beaver.adminMerge=true admin-merges by default, but
-# only when its checks pass (see lib/gh-admin-merge.sh).
+# whose beaver.conf sets adminMerge = true admin-merges by default, but only
+# when its checks pass (see lib/gh-admin-merge.sh).
+#
+# --auto is for agents right after opening a pull request. It merges only
+# when the project's beaver.conf sets autoMerge = true and nothing needs the
+# user first; otherwise it reports "HELD:" and leaves the pull request open
+# (see lib/gh-auto-merge.sh).
 #
 # Merges in the order given and stops at the first pull request it cannot
 # merge; cleanup and sync still run for the ones already merged.
 # Anything that needs judgment is left alone and reported with "LEFT:".
-# Exits 1 if any pull request was not merged or anything was left behind.
+# Exits 1 if a pull request could not be merged or anything was left behind.
+# A held pull request is not an error.
 
 source "$(dirname "${BASH_SOURCE[0]}")/../lib/gh-common.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/../lib/gh-publish-rebase.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/beaver-conf.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/../lib/gh-admin-merge.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/gh-auto-merge.sh"
 SYNC_DIRS=""
 
 # True when every commit on the local branch is either on origin/<base> or
@@ -62,18 +70,22 @@ cleanup() {
   fi
 }
 
-# Merges one pull request and cleans up after it. Returns 1 if not merged.
+# Merges one pull request and cleans up after it. Returns 1 if it could not
+# be merged, 2 if --auto held it.
 merge_one() {
-  local dir=$1 num=$2 info state branch oid cross url review base
+  local dir=$1 num=$2 info state branch oid cross url review draft base
   if ! info=$(cd "$dir" && gh pr view "$num" \
-      --json state,headRefName,headRefOid,isCrossRepository,url,reviewDecision \
-      -q '[.state,.headRefName,.headRefOid,.isCrossRepository,.url,.reviewDecision]|@tsv' 2>"$TMP"); then
+      --json state,headRefName,headRefOid,isCrossRepository,url,isDraft,reviewDecision \
+      -q '[.state,.headRefName,.headRefOid,.isCrossRepository,.url,.isDraft,.reviewDecision]|@tsv' 2>"$TMP"); then
     left "could not read pull request $num in $dir: $(last_err)"; return 1
   fi
-  IFS=$'\t' read -r state branch oid cross url review <<<"$info"
+  IFS=$'\t' read -r state branch oid cross url draft review <<<"$info"
   case $state in
     MERGED) say "already merged $url" ;;
     OPEN)
+      if (( AUTO_FLAG )) && ! auto_merge_ready "$dir" "$num" "$url" "$branch" "$review" "$draft"; then
+        return 2
+      fi
       choose_admin "$dir" "$num" "$url" "$review" || return 1
       if (cd "$dir" && gh pr merge "$num" --squash ${ADMIN_ARG:+"$ADMIN_ARG"}) >"$TMP" 2>&1; then
         say "merged $url${ADMIN_ARG:+ with admin rights}"
@@ -118,14 +130,24 @@ sync_project() {
 
 main() {
   local arg dir num
-  case ${1:-} in -h|--help) usage 0 ;; --admin) ADMIN_FLAG=1; shift ;; esac
+  while (( $# )); do
+    case $1 in
+      -h|--help) usage 0 ;;
+      --admin) ADMIN_FLAG=1 ;;
+      --auto) AUTO_FLAG=1 ;;
+      *) break ;;
+    esac
+    shift
+  done
+  if (( ADMIN_FLAG && AUTO_FLAG )); then say "gh-merge: use --admin or --auto, not both" >&2; exit 2; fi
   (( $# )) || usage 2
   for arg in "$@"; do
     resolve_pr "$arg" >/dev/null || { say "gh-merge: cannot resolve '$arg' (use <project>#<number> or a PR URL)" >&2; exit 2; }
   done
   for arg in "$@"; do
     IFS=$'\t' read -r dir num <<<"$(resolve_pr "$arg")"
-    merge_one "$dir" "$num" || break
+    merge_one "$dir" "$num"
+    (( $? == 1 )) && break
   done
   while IFS= read -r dir; do
     [[ -n $dir ]] && sync_project "$dir"

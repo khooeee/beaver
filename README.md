@@ -31,7 +31,22 @@ Add `WORKSPACE.md` to describe your workspace: shorthand for projects or their s
 - `bin/gh-checkout` takes one `<project>#<number>`, pull request URL, or `<project>:<branch>`. It checks out the branch in the project's main worktree and rebases it onto the latest default branch. Checking out the default branch fast-forwards it.
 - Whenever `gh-checkout` or `gh-merge` rebases a branch in a main worktree, it force-pushes it (`--force-with-lease`) if the branch is your own open PR and GitHub has nothing the local copy lacks, so the PR stays in sync. Other people's branches are never pushed.
 - `bin/worktree-prune` lists worktrees that hold nothing unsaved (merged or closed PRs, copies of what's already on GitHub, branches with no commits) and removes them with `--yes`. It skips anything with uncommitted changes, commits not on GitHub, an open PR, or a commit or checkout in the last day. `gh-merge` runs it on the projects it merged.
-- `bin/gh-merge --admin` merges with admin rights. To make that a project's default, run `git -C projects/<project> config beaver.adminMerge true`; it then admin-merges only when no check failed or is still running and no reviewer requested changes. The setting lives in the project's local git config, so nothing is committed.
+- `bin/gh-merge --admin` merges with admin rights.
+
+## Per-project settings
+
+A project can commit a `beaver.conf` at its root, in Git config syntax:
+
+```ini
+[merge]
+    autoMerge = true
+    adminMerge = true
+```
+
+- `autoMerge = true`: agents merge their own PRs as soon as they open them, by running `bin/gh-merge --auto`. It leaves a PR open and says why when it's a draft, a reviewer requested changes, it's checked out in your main worktree, or a check failed or is still running. Agents also leave it open when you ask them to hold, their checks failed, or they need a decision from you.
+- `adminMerge = true`: `bin/gh-merge` admin-merges by default, but only when no check failed or is still running and no reviewer requested changes.
+
+Both are off when missing. Beaver reads the file from the default branch on GitHub, so a PR can't turn a setting on for itself. Ask an agent to turn a setting on or off and it opens and merges the PR that changes the file.
 
 ## Why the name beaver?
 
