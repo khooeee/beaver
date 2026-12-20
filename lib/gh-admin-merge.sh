@@ -1,13 +1,11 @@
 # Decides whether gh-merge merges a pull request with --admin, which bypasses
-# branch protection. Source it after gh-common.sh.
+# branch protection. Source it after gh-common.sh and beaver-conf.sh.
 #
 # - `gh-merge --admin`: always admin-merge; the user asked for it.
-# - beaver.adminMerge=true in the project's git config: admin-merge only when
-#   no reviewer requested changes and no check failed or is still running.
-#   Otherwise report LEFT and do not merge.
+# - adminMerge = true in the project's beaver.conf (see beaver-conf.sh):
+#   admin-merge only when no reviewer requested changes and no check failed or
+#   is still running. Otherwise report LEFT and do not merge.
 # - Otherwise: a normal merge.
-#
-# Set the default with: git -C projects/<project> config beaver.adminMerge true
 
 ADMIN_FLAG=0 ADMIN_ARG=""
 
@@ -33,7 +31,7 @@ choose_admin() {
 }
 
 # Prints true, false, or unset.
-admin_setting() { git -C "$1" config --get --bool beaver.adminMerge 2>/dev/null || echo unset; }
+admin_setting() { merge_setting "$1" adminMerge; }
 
 # Prints one bucket (pass, fail, pending, skipping, cancel) per check on the
 # pull request. gh exits non-zero when checks fail or are pending.
@@ -49,5 +47,5 @@ check_buckets() {
 # Usage: review_hint <dir> <review decision>
 review_hint() {
   [[ $2 == REVIEW_REQUIRED ]] || return 0
-  printf '; it needs an approving review (beaver.adminMerge is %s for this project)' "$(admin_setting "$1")"
+  printf "; it needs an approving review (adminMerge is %s in this project's beaver.conf)" "$(admin_setting "$1")"
 }
