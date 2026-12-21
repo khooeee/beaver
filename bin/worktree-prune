@@ -27,14 +27,16 @@ note() { (( QUIET )) || say "$@"; }
 lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
 
 # Seconds since the worktree's HEAD last moved (commit, checkout, reset). Not
-# the index: a plain `git status` rewrites it.
+# the index: a plain `git status` rewrites it. Fails when it cannot tell.
 idle_secs() {
   local f m newest=0
   for f in "$1/HEAD" "$1/logs/HEAD"; do
     [[ -e $f ]] || continue
-    m=$(stat -f %m "$f" 2>/dev/null || stat -c %Y "$f")
+    # GNU first: on Linux `stat -f` means the filesystem and prints to stdout.
+    m=$(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f" 2>/dev/null) || return 1
     (( m > newest )) && newest=$m
   done
+  (( newest )) || return 1
   echo $(( $(date +%s) - newest ))
 }
 
@@ -84,10 +86,11 @@ remove() {
 }
 
 check_worktree() {
-  local dir=$1 base=$2 wt=$3 branch=$4 rel gd head oid state num n
+  local dir=$1 base=$2 wt=$3 branch=$4 rel gd idle head oid state num n
   rel=${wt#"$WORKTREES"/}
   gd=$(git -C "$wt" rev-parse --absolute-git-dir 2>/dev/null) || { note "kept $rel: not readable"; return; }
-  if (( $(idle_secs "$gd") < IDLE_HOURS * 3600 )); then note "kept $rel: used in the last ${IDLE_HOURS}h"; return; fi
+  idle=$(idle_secs "$gd") || { note "kept $rel: could not tell when it was last used"; return; }
+  if (( idle < IDLE_HOURS * 3600 )); then note "kept $rel: used in the last ${IDLE_HOURS}h"; return; fi
   if [[ -n $(git -C "$wt" --no-optional-locks status --porcelain 2>/dev/null) ]]; then
     note "kept $rel: uncommitted changes"; return
   fi
