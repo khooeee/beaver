@@ -43,7 +43,7 @@ A project can commit a `beaver.conf` at its root, in Git config syntax:
     adminMerge = true
 ```
 
-- `autoMerge = true`: agents merge their own PRs as soon as they open them, by running `bin/gh-merge --auto`. It leaves a PR open and says why when it's a draft, a reviewer requested changes, it's checked out in your main worktree, or a check failed or is still running. Agents also leave it open when you ask them to hold, their checks failed, or they need a decision from you.
+- `autoMerge = true`: agents merge their own PRs as soon as they open them, by running `bin/gh-merge --auto`. It leaves a PR open and says why when it's a draft, a reviewer requested changes, it's checked out in your main worktree, or a check failed, is still running or hasn't started yet. Agents also leave it open when you ask them to hold, their checks failed, or they need a decision from you.
 - `adminMerge = true`: `bin/gh-merge` admin-merges by default, but only when no check failed or is still running and no reviewer requested changes.
 
 Both are off when missing. Beaver reads the file from the default branch on GitHub, so a PR can't turn a setting on for itself. Ask an agent to turn a setting on or off and it opens and merges the PR that changes the file.
