@@ -23,14 +23,17 @@ usage() {
 }
 
 # Prints the real path of a project under projects/, given its name or the
-# owner/repo its origin remote points at.
+# owner/repo its origin remote points at. Beaver itself is "beaver", unless a
+# project has that name.
 project_dir() {
   local d url
   if [[ $1 != */* ]]; then
-    [[ -n $1 && $1 != . && $1 != .. && -d $BEAVER_ROOT/projects/$1 ]] && realdir "$BEAVER_ROOT/projects/$1"
+    if [[ -n $1 && $1 != . && $1 != .. && -d $BEAVER_ROOT/projects/$1 ]]; then realdir "$BEAVER_ROOT/projects/$1"
+    elif [[ $1 == beaver ]]; then realdir "$BEAVER_ROOT"
+    else return 1; fi
     return
   fi
-  for d in "$BEAVER_ROOT"/projects/*/; do
+  for d in "$BEAVER_ROOT"/projects/*/ "$BEAVER_ROOT"/; do
     url=$(git -C "$d" remote get-url origin 2>/dev/null) || continue
     case ${url%.git} in *[:/]"$1") realdir "$d"; return ;; esac
   done
