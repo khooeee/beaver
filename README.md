@@ -35,7 +35,7 @@ Add `WORKSPACE.md` to describe your workspace: shorthand for projects or their s
 
 ## Per-project settings
 
-A project can commit a `beaver.conf` at its root, in Git config syntax:
+A project can have a `beaver.conf` at its root, in Git config syntax:
 
 ```ini
 [merge]
@@ -46,7 +46,9 @@ A project can commit a `beaver.conf` at its root, in Git config syntax:
 - `autoMerge = true`: agents merge their own PRs as soon as they open them, by running `bin/gh-merge --auto`. It leaves a PR open and says why when it's a draft, a reviewer requested changes, it's checked out in your main worktree, or a check failed, is still running or hasn't started yet. Agents also leave it open when you ask them to hold, their checks failed, or they need a decision from you.
 - `adminMerge = true`: `bin/gh-merge` admin-merges by default, but only when no check failed or is still running and no reviewer requested changes.
 
-Both are off when missing. Beaver's own `beaver.conf` does the same for its pull requests, which the scripts call `beaver#<number>`. Beaver reads the file from the default branch on GitHub, so a PR can't turn a setting on for itself. Ask an agent to turn a setting on or off and it opens and merges the PR that changes the file.
+Both are off when missing. A `beaver.conf` in Beaver's own folder does the same for Beaver's pull requests, which the scripts call `beaver#<number>`.
+
+Beaver reads the file in the project's main worktree, not the copy on GitHub. Commit it to share the settings, or gitignore it to keep them to yourself. Because it's the file on disk, checking out a branch that changes `beaver.conf` changes the settings too. Ask an agent to turn a setting on or off: it edits an uncommitted file directly, and opens and merges a PR for a committed one.
 
 ## Why the name beaver?
 
